@@ -1,20 +1,53 @@
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient, activity};
 use mpris::{PlaybackStatus, PlayerFinder};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+#[derive(Deserialize)]
+struct SpotifyOEmbed {
+    thumbnail_url: String,
+}
+
+fn get_spotify_art<'a>(cache: &'a mut HashMap<String, String>, url: String) -> Option<&'a String> {
+    match cache.entry(url) {
+        Entry::Occupied(entry) => Some(entry.into_mut()),
+        Entry::Vacant(entry) => {
+            let encoded_url = urlencoding::encode(entry.key());
+            let api_url = format!("https://open.spotify.com/oembed?url={}", encoded_url);
+
+            let resp = reqwest::blocking::get(api_url).ok()?;
+            let json = resp.json::<SpotifyOEmbed>().ok()?;
+            Some(entry.insert(json.thumbnail_url))
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // You can replace this with your own application ID.
-    let mut client = DiscordIpcClient::new("1487332292085940335");
+    dotenvy::dotenv().ok();
+
+    // You can set this in environment variables
+    let app_id =
+        std::env::var("DISCORD_APP_ID").unwrap_or_else(|_| "1487332292085940335".to_string());
+    let mut client = DiscordIpcClient::new(app_id);
     let finder = PlayerFinder::new()?;
     let mut connected = false;
     let mut current_playing = String::new();
     let mut paused = false;
+    let mut spotify_thumbnails: HashMap<String, String> = HashMap::new();
 
     loop {
-        if !connected && client.connect().is_ok() {
-            connected = true;
-            println!("Connected to Discord!");
+        if !connected {
+            if client.connect().is_ok() {
+                connected = true;
+                println!("Connected to Discord!");
+            } else {
+                thread::sleep(Duration::from_secs(5));
+                println!("Attempt reconnection after 5 seconds.");
+                continue;
+            }
         }
 
         if connected {
@@ -39,13 +72,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .artists()
                     .map(|a| a.join(", "))
                     .unwrap_or_else(|| "Unknown Artist".to_string());
-                let url = metadata.url().unwrap_or("");
+                let url = metadata.url().unwrap_or("").to_string();
 
                 let mut art_url = metadata.art_url().unwrap_or("").to_string();
-                if art_url.starts_with("file://") && url.contains("youtube.com") {
-                    if let Some(video_id) = url.split("v=").nth(1).and_then(|s| s.split('&').next())
-                    {
-                        art_url = format!("https://img.youtube.com/vi/{}/mqdefault.jpg", video_id);
+                if art_url.starts_with("file://") {
+                    if url.contains("youtube.com") {
+                        if let Some(video_id) =
+                            url.split("v=").nth(1).and_then(|s| s.split('&').next())
+                        {
+                            art_url =
+                                format!("https://img.youtube.com/vi/{}/mqdefault.jpg", video_id);
+                        }
+                    } else if url.contains("spotify.com") {
+                        art_url = match get_spotify_art(&mut spotify_thumbnails, url) {
+                            Some(u) => u.to_string(),
+                            None => String::new(),
+                        }
                     }
                 }
 
