@@ -38,6 +38,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut current_playing = String::new();
     let mut paused = false;
     let mut spotify_thumbnails: HashMap<String, String> = HashMap::new();
+    let mut idle = 0;
+    let mut last_status: PlaybackStatus = PlaybackStatus::Stopped;
 
     loop {
         if !connected {
@@ -81,8 +83,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let url = metadata.url().unwrap_or("").to_string();
 
                 let mut art_url = metadata.art_url().unwrap_or("").to_string();
+                let mut cleaned_url = url.clone();
                 if art_url.starts_with("file://") {
-                    if url.contains("youtube.com") {
+                    if url.clone().contains("youtube.com") {
                         let parsed_url = Url::parse(&url)?;
                         if let Some(video_id) = parsed_url
                             .query_pairs()
@@ -90,20 +93,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .map(|(_, value)| value)
                         {
                             art_url =
-                                format!("https://img.youtube.com/vi/{}/mqdefault.jpg", video_id);
+                                format!("https://img.youtube.com/vi/{}/mqdefault.jpg", &video_id);
+                            cleaned_url = format!("https://youtube.com/watch?v={}", &video_id);
                         }
-                    } else if url.contains("spotify.com") {
-                        art_url = match get_spotify_art(&mut spotify_thumbnails, url) {
+                    } else if url.clone().contains("spotify.com") {
+                        art_url = match get_spotify_art(&mut spotify_thumbnails, url.clone()) {
                             Some(u) => u.to_string(),
                             None => String::new(),
-                        }
+                        };
+
+                        let mut parsed_url = Url::parse(&url)?;
+                        parsed_url.set_query(None);
+                        parsed_url.set_fragment(None);
+                        cleaned_url = parsed_url.to_string();
                     }
                 }
 
                 let mut assets = activity::Assets::new();
 
                 if art_url.starts_with("http") {
-                    assets = assets.large_image(&art_url);
+                    assets = assets
+                        .large_image(&art_url)
+                        .large_text(&artist)
+                        .large_url(&cleaned_url);
                 }
 
                 let details = format!("{}", title);
@@ -115,7 +127,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             .unwrap_or(Duration::from_secs(0))
                             .as_secs() as i64;
                         let length = metadata.length().map(|d| d.as_secs() as i64).unwrap_or(0);
-
                         let mut timestamps = activity::Timestamps::new();
                         if length > 0 {
                             let start_time = now - position;
@@ -127,11 +138,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             activity::Activity::new()
                                 .activity_type(activity::ActivityType::Listening)
                                 .details(&details)
-                                .state(&artist)
                                 .assets(assets)
                                 .timestamps(timestamps),
                         ) {
                             eprintln!("Error updating activity (playing): {}", e);
+                            connected = false;
                         }
                         if paused {
                             println!("Resumed: {}", title);
@@ -140,17 +151,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     }
                     PlaybackStatus::Paused => {
                         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
-                        let timestamps = activity::Timestamps::new().start(now).end(now);
+                        let position = player
+                            .get_position()
+                            .unwrap_or(Duration::from_secs(0))
+                            .as_secs() as i64;
+                        let length = metadata.length().map(|d| d.as_secs() as i64).unwrap_or(0);
+                        if position == length {
+                            let _ = client.clear_activity();
+                            thread::sleep(Duration::from_millis(100));
+                            continue;
+                        }
 
+                        let mut timestamps = activity::Timestamps::new();
+                        if length > 0 {
+                            let start_time = now - position;
+                            let end_time = start_time + length;
+                            timestamps = timestamps.start(start_time).end(end_time);
+                        }
                         let payload = activity::Activity::new()
                             .activity_type(activity::ActivityType::Listening)
                             .details(format!("{} (Paused)", details))
-                            .state(&artist)
                             .timestamps(timestamps)
                             .assets(assets);
 
-                        if let Err(e) = client.set_activity(payload) {
-                            eprintln!("Error updating activity (paused): {}", e);
+                        if idle >= 6_000 {
+                            let _ = client.clear_activity();
+                        } else {
+                            if let Err(e) = client.set_activity(payload) {
+                                eprintln!("Error updating activity (paused): {}", e);
+                                connected = false;
+                            }
                         }
 
                         if !paused {
@@ -165,17 +195,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         paused = false;
                     }
                 };
+
                 if current_playing != title {
                     if !title.is_empty() {
                         println!("Now playing: {} at {}", title, player.bus_name());
                     }
                     current_playing = title.to_string();
                 }
+
+                if last_status != status {
+                    last_status = status;
+                } else if last_status == PlaybackStatus::Playing {
+                    idle = 0;
+                } else {
+                    idle += 1;
+                }
             } else {
                 let _ = client.clear_activity();
             }
         }
 
-        thread::sleep(Duration::from_millis(100));
+        thread::sleep(Duration::from_millis(500));
     }
 }
