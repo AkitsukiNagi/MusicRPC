@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use url::Url;
 
 #[derive(Deserialize)]
 struct SpotifyOEmbed {
@@ -58,7 +59,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let id = p.bus_name().to_lowercase();
                     id.contains("plasma-browser-integration")
                 })
-                .or_else(|| players.first());
+                .or_else(|| {
+                    println!(
+                        "Recommended to install Plasma Browser Integration for better experience."
+                    );
+                    players.first()
+                });
             // let player = players.first();
 
             if let Some(player) = player {
@@ -77,8 +83,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 let mut art_url = metadata.art_url().unwrap_or("").to_string();
                 if art_url.starts_with("file://") {
                     if url.contains("youtube.com") {
-                        if let Some(video_id) =
-                            url.split("v=").nth(1).and_then(|s| s.split('&').next())
+                        let parsed_url = Url::parse(&url)?;
+                        if let Some(video_id) = parsed_url
+                            .query_pairs()
+                            .find(|(key, _)| key == "v")
+                            .map(|(_, value)| value)
                         {
                             art_url =
                                 format!("https://img.youtube.com/vi/{}/mqdefault.jpg", video_id);
