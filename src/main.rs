@@ -162,12 +162,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                             continue;
                         }
 
-                        let mut timestamps = activity::Timestamps::new();
-                        if length > 0 {
-                            let start_time = now - position;
-                            let end_time = start_time + length;
-                            timestamps = timestamps.start(start_time).end(end_time);
-                        }
+                        let timestamps = activity::Timestamps::new().start(now).end(now);
                         let payload = activity::Activity::new()
                             .activity_type(activity::ActivityType::Listening)
                             .details(format!("{} (Paused)", details))

@@ -787,7 +787,7 @@ dependencies = [
 
 [[package]]
 name = "music-discord-rpc"
-version = "1.1.1"
+version = "1.2.1"
 dependencies = [
  "discord-rich-presence",
  "dotenvy",
